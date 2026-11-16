@@ -94,3 +94,9 @@ button[aria-busy="true"] { cursor:progress; }
 .foot a { color:var(--muted); text-decoration:none; padding:8px 0; display:inline-block; }
 .foot a:hover, .foot a:focus-visible { color:var(--amber); text-decoration:underline; }
 .foot p { margin:0; }
+
+/* Password field with show/hide eye */
+.pw { position:relative; }
+.pw input { padding-right:52px; }
+button.pw-eye { position:absolute; right:4px; top:50%; transform:translateY(-50%); width:44px; min-height:44px; height:44px; padding:0; display:flex; align-items:center; justify-content:center; background:transparent; border:none; border-radius:10px; color:var(--muted); }
+button.pw-eye:hover { color:var(--text); }

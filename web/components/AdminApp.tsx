@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, adminMe, adminStats, adminUpdate, adminUser, adminUsers, type AdminEditResult, type AdminInvoice, type AdminUser } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
+import PasswordInput from "./PasswordInput";
 
 type Gate = "checking" | "login" | "denied" | "in";
 const FILTERS = [["all", "All"], ["active", "Active Pro"], ["cancelled", "Cancelled"], ["free", "Free"]] as const;
@@ -58,7 +59,7 @@ function Login({ onDone }: { onDone: () => void }) {
         <label htmlFor="ae">Email</label>
         <input id="ae" name="email" type="email" autoComplete="username" required />
         <label htmlFor="ap">Password</label>
-        <input id="ap" name="password" type="password" autoComplete="current-password" required />
+        <PasswordInput id="ap" name="password" autoComplete="current-password" required />
         {err && <div className="err" role="alert">{err}</div>}
         <button type="submit" aria-busy={busy} disabled={busy} style={{ marginTop: 16 }}>{busy ? "Signing in…" : "Sign in"}</button>
       </form>

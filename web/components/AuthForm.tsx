@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { isValidEmail, normalizeIndianMobile } from "@/lib/validate";
+import PasswordInput from "./PasswordInput";
 
 type Mode = "login" | "signup" | "forgot";
 
@@ -98,7 +99,7 @@ export default function AuthForm() {
       <input id="email" name="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
       {mode !== "forgot" && (<>
         <label htmlFor="password">Password</label>
-        <input id="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} name="password" value={passwordState} onChange={(e) => setPassword(e.target.value)} />
+        <PasswordInput id="password" autoComplete={mode === "login" ? "current-password" : "new-password"} name="password" value={passwordState} onChange={(e) => setPassword(e.target.value)} />
       </>)}
       {error && <div className="err" role="alert">{error}</div>}
       {notice && <div className="ok" role="status">{notice}</div>}
