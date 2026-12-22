@@ -113,3 +113,35 @@ pipeline works).
 | `app.py` | Updated: creates subscriptions, embeds Razorpay Checkout, refresh-status button |
 | `requirements.txt` | Added `razorpay` SDK |
 | `index.html` | "Get Pro" now routes into the logged-in app instead of an anonymous payment link |
+
+---
+
+# GST invoices from Lekkasari (Nabhadika Labs Private Limited)
+
+From now on the invoice a ProfileIQ Pro customer gets is a **GST tax invoice issued by Nabhadika Labs Private
+Limited in Lekkasari**, not a receipt made by ProfileIQ. Lekkasari receives Razorpay's `subscription.charged`
+webhook itself, issues the invoice (paid, numbered `INV/26-27/0001`…, SAC code and GST from the item set up in
+Lekkasari), records the payment and emails the PDF to the customer. ProfileIQ's **Invoices** panel shows the same
+invoices with **PDF** and **Email me** buttons; receipts ProfileIQ issued earlier stay listed under *Earlier receipts*.
+
+The customer is matched by the `notes.user_id` ProfileIQ already puts on each subscription (`create_pro_subscription`),
+and the name, email and mobile in the same notes go on the invoice.
+
+## Steps
+0. Lekkasari console: tick **Subscriptions** for Nabhadika Labs Private Limited (only businesses ticked there have this).
+1. In Lekkasari, follow **docs/RAZORPAY-INVOICING.md** (gst-billing-platform repo): company details and GSTIN,
+   a service item for ProfileIQ Pro, then Company settings → Razorpay auto-invoicing → + Connect.
+2. Razorpay Dashboard → Settings → Webhooks: add Lekkasari's webhook URL and secret, with the events `subscription.charged`,
+   `subscription.cancelled`, `subscription.halted`, `subscription.paused`, `subscription.resumed`, `subscription.completed`
+   (the last five feed Lekkasari's Subscriptions report).
+   Keep ProfileIQ's own `razorpay-webhook` as it is: it still switches Pro on and off.
+3. **Stop ProfileIQ's own invoice email** in the `razorpay-webhook` Supabase Edge Function (the part that inserts into
+   `invoices` and sends the "INVOICE / RECEIPT" email), otherwise customers get two invoices with different numbers.
+   That function's code is not in this repository, so this one change is made in Supabase.
+4. Railway variables for this app:
+   ```
+   LEKKASARI_API_URL=https://www.lekkasari.com/api/integrations/v1
+   LEKKASARI_API_KEY=lks_...   (shown once in Lekkasari when you connect; "New API key" there makes another)
+   ```
+   Redeploy. Without these two variables the Invoices panel works exactly as before.
+5. Test in Razorpay Test Mode: subscribe, then check the invoice in Lekkasari, the email, and the Invoices panel here.
