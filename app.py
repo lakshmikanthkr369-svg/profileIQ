@@ -865,9 +865,122 @@ def resend_invoice_email(user_id, invoice_id, fallback_email=""):
         print(f"[invoices] could not record re-send: {e}")
     return True, f"Invoice {inv['invoice_number']} sent to {to_addr}. It can take a minute to arrive — check spam if you don't see it."
 
+# ── GST invoices from Lekkasari (Nabhadika Labs Private Limited's books) ──
+# Lekkasari receives Razorpay's subscription.charged webhook itself, issues the GST tax invoice under
+# Nabhadika Labs and emails the PDF to the customer. ProfileIQ shows the same invoices here, looked up by
+# the user's id (sent to Razorpay as notes.user_id when the subscription is created).
+def _cfg(name, default=""):
+    try:
+        return st.secrets[name]
+    except Exception:
+        return os.getenv(name, default)
+
+LEKKASARI_API_URL = (_cfg("LEKKASARI_API_URL") or "").rstrip("/")   # e.g. https://www.lekkasari.com/api/integrations/v1
+LEKKASARI_API_KEY = _cfg("LEKKASARI_API_KEY") or ""                  # lks_... (shown once in Lekkasari → Company settings)
+
+def lekkasari_enabled():
+    return bool(LEKKASARI_API_URL and LEKKASARI_API_KEY)
+
+def _lk_headers():
+    return {"Authorization": f"Bearer {LEKKASARI_API_KEY}"}
+
+def lk_list_invoices(user_id):
+    """This user's GST invoices, newest first. Returns (rows, error_ref)."""
+    if not _UUID_RE.match(str(user_id or "")):
+        return None, "bad-user-id"
+    try:
+        r = requests.get(f"{LEKKASARI_API_URL}/invoices", params={"customerRef": user_id}, headers=_lk_headers(), timeout=15)
+        if r.status_code != 200:
+            print(f"[lekkasari] list failed {r.status_code}: {r.text[:200]}")
+            if r.status_code == 401:
+                print("[lekkasari] *** LEKKASARI_API_KEY was not accepted - make a new key in Lekkasari and update the Railway variable ***")
+            return None, f"HTTP {r.status_code}"
+        return r.json(), None
+    except Exception as e:
+        print(f"[lekkasari] list error: {e}")
+        return None, type(e).__name__
+
+def lk_invoice_pdf(user_id, invoice_id):
+    """PDF bytes of one of this user's invoices, or None."""
+    try:
+        r = requests.get(f"{LEKKASARI_API_URL}/invoices/{invoice_id}/pdf", params={"customerRef": user_id}, headers=_lk_headers(), timeout=30)
+        if r.status_code == 200 and r.content[:5] == b"%PDF-":
+            return r.content
+        print(f"[lekkasari] pdf failed {r.status_code}: {r.text[:200]}")
+    except Exception as e:
+        print(f"[lekkasari] pdf error: {e}")
+    return None
+
+def lk_email_invoice(user_id, invoice_id):
+    """Asks Lekkasari to email the invoice again, to the email the payment was made with. Returns (ok, message)."""
+    try:
+        r = requests.post(f"{LEKKASARI_API_URL}/invoices/{invoice_id}/email", json={"customerRef": user_id}, headers=_lk_headers(), timeout=30)
+        if r.status_code == 200:
+            to = (r.json() or {}).get("to") or "your email"
+            return True, f"Invoice sent to {to}. It can take a minute to arrive — check spam if you don't see it."
+        if r.status_code == 429:
+            return False, "This invoice was emailed less than a minute ago — please check your inbox (and spam folder), or try again shortly."
+        print(f"[lekkasari] email failed {r.status_code}: {r.text[:200]}")
+    except Exception as e:
+        print(f"[lekkasari] email error: {e}")
+    return False, "We couldn't send that invoice right now. Please try again shortly, or write to support@profileiq.co.in."
+
+def render_gst_invoices(user_id):
+    """Returns True when the user has at least one GST invoice (so older receipts are shown as 'earlier')."""
+    from html import escape as _e
+    cache = st.session_state.get("lk_invoices_cache")
+    if not cache or cache.get("uid") != user_id or time.time() - cache.get("ts", 0) > 60:
+        with st.spinner("Loading invoices..."):
+            rows, err_ref = lk_list_invoices(user_id)
+        cache = {"uid": user_id, "ts": time.time(), "rows": rows, "ref": err_ref}
+        st.session_state.lk_invoices_cache = cache
+    rows = cache["rows"]
+    if rows is None:
+        st.markdown('<div class="auth-error">⚠️ We couldn\'t load your invoices right now. Please try again in a moment.'
+                    f'<br><span style="font-size:11px;opacity:.7">Reference: {_e(str(cache.get("ref") or "unknown"))}</span></div>', unsafe_allow_html=True)
+        return False
+    if not rows:
+        return False
+    flash = st.empty()
+    pdfs = st.session_state.setdefault("lk_pdfs", {})
+    for inv in rows[:12]:
+        c1, c2, c3 = st.columns([3.6, 1.2, 1.2])
+        period = ""
+        if inv.get("periodStart") and inv.get("periodEnd"):
+            end = datetime.fromisoformat(inv["periodEnd"].replace("Z", "+00:00")) - timedelta(seconds=1)
+            period = f' · {fmt_invoice_date(inv["periodStart"])} – {fmt_invoice_date(end.isoformat())}'
+        with c1:
+            st.markdown(
+                f'<div style="padding:4px 0;line-height:1.55"><b style="color:#fff">{_e(str(inv.get("number") or ""))}</b>'
+                f'<span style="color:#888;font-size:12px"> · {_e(fmt_invoice_date(inv.get("date")))}'
+                f' · {_e(fmt_inr(inv.get("totalPaise")))}{_e(period)}</span>'
+                f'<br><span style="font-size:11px;color:#888">GST tax invoice · Nabhadika Labs Private Limited · incl. GST {_e(fmt_inr(inv.get("taxPaise")))}</span></div>',
+                unsafe_allow_html=True)
+        with c2:
+            key = inv["id"]
+            if key in pdfs:
+                st.download_button("Save PDF", data=pdfs[key], file_name=f'{str(inv.get("number") or "invoice").replace("/", "-")}.pdf',
+                                   mime="application/pdf", use_container_width=True, key=f"lk_dl_{key}")
+            elif st.button("PDF", use_container_width=True, key=f"lk_pdf_{key}"):
+                with st.spinner("Preparing PDF..."):
+                    data = lk_invoice_pdf(user_id, key)
+                if data:
+                    pdfs[key] = data
+                    st.rerun()
+                flash.markdown('<div class="auth-error">⚠️ We couldn\'t get that PDF right now. Please try again shortly.</div>', unsafe_allow_html=True)
+        with c3:
+            if st.button("Email me", use_container_width=True, key=f"lk_mail_{inv['id']}"):
+                with st.spinner("Sending..."):
+                    ok, msg = lk_email_invoice(user_id, inv["id"])
+                flash.markdown(f'<div class="{"auth-success" if ok else "auth-error"}">{"✓ " if ok else "⚠️ "}{_e(msg)}</div>', unsafe_allow_html=True)
+    if len(rows) > 12:
+        st.caption("Showing your latest 12 invoices.")
+    return True
+
 def render_invoices_panel(user_id, fallback_email):
     from html import escape as _e
     st.markdown("<div style='font-size:11px;font-weight:700;color:#888;letter-spacing:0.12em;margin:18px 0 6px'>🧾 INVOICES</div>", unsafe_allow_html=True)
+    has_gst = render_gst_invoices(user_id) if lekkasari_enabled() else False
     cache = st.session_state.get("invoices_cache")
     if not cache or cache.get("uid") != user_id or time.time() - cache.get("ts", 0) > 60:
         with st.spinner("Loading invoices..."):
@@ -876,12 +989,18 @@ def render_invoices_panel(user_id, fallback_email):
         st.session_state.invoices_cache = cache
     rows = cache["rows"]
     if rows is None:
+        if has_gst:
+            return  # the GST invoices are shown; older receipts can wait
         st.markdown('<div class="auth-error">⚠️ We couldn\'t load your invoices right now. Please try again in a moment.'
                     f'<br><span style="font-size:11px;opacity:.7">Reference: {_e(str(cache.get("ref") or "unknown"))}</span></div>', unsafe_allow_html=True)
         return
     if not rows:
-        st.markdown("<div style='color:#888;font-size:13px'>No invoices yet — your first invoice appears here right after your first payment.</div>", unsafe_allow_html=True)
+        if not has_gst:
+            st.markdown("<div style='color:#888;font-size:13px'>No invoices yet — your first invoice appears here right after your first payment.</div>", unsafe_allow_html=True)
         return
+    if has_gst:
+        # receipts issued by ProfileIQ itself, before invoices moved to Nabhadika Labs' books in Lekkasari
+        st.markdown("<div style='font-size:11px;color:#888;margin:12px 0 2px'>Earlier receipts</div>", unsafe_allow_html=True)
     flash = st.empty()
     for inv in rows[:12]:
         c1, c2 = st.columns([4.2, 1.8])
